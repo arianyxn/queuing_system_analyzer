@@ -77,7 +77,7 @@ class QueueProvider extends ChangeNotifier {
     }
   }
 
-  void _performAnalysis() {
+void _performAnalysis() {
   _rawData.sort((a, b) => a.time.compareTo(b.time));
   _analyzedData = List.from(_rawData);
 
@@ -89,22 +89,54 @@ class QueueProvider extends ChangeNotifier {
   int currentQueueLength = 0;
   Map<int, int> queueLengthByIndex = {};
 
+  // Список времени окончания обслуживания для каждой кассы
+  List<DateTime> cashierEndTimes = [];
+  int cashierCount = 1;
+
   for (int i = 0; i < _analyzedData.length; i++) {
     QueueData request = _analyzedData[i];
     DateTime startService;
     int waitTime = 0;
 
-    if (currentServiceEnd == null || request.time.isAfter(currentServiceEnd)) {
+    // Находим самую раннюю доступную кассу
+    DateTime? earliestAvailable = null;
+    if (cashierEndTimes.isNotEmpty) {
+      earliestAvailable = cashierEndTimes.reduce((a, b) => a.isBefore(b) ? a : b);
+    }
+
+    // Определяем время начала обслуживания
+    if (earliestAvailable == null || request.time.isAfter(earliestAvailable)) {
       startService = request.time;
       currentQueueLength = 0;
     } else {
-      waitTime = currentServiceEnd.difference(request.time).inMinutes;
-      startService = currentServiceEnd;
-      currentQueueLength++;
+      waitTime = earliestAvailable.difference(request.time).inMinutes;
+      startService = earliestAvailable;
+      
+      // Рассчитываем текущую длину очереди
+      currentQueueLength = 0;
+      for (int j = 0; j < cashierEndTimes.length; j++) {
+        if (cashierEndTimes[j].isAfter(request.time)) {
+          currentQueueLength++;
+        }
+      }
     }
 
     DateTime endService = startService.add(Duration(minutes: request.serviceDuration));
-    currentServiceEnd = endService;
+    
+    // Обновляем время окончания для этой кассы
+    if (earliestAvailable == null || request.time.isAfter(earliestAvailable)) {
+      // Если есть свободная касса, используем ее
+      int cashierIndex = cashierEndTimes.indexWhere((endTime) => endTime.isBefore(request.time) || endTime.isAtSameMomentAs(request.time));
+      if (cashierIndex != -1) {
+        cashierEndTimes[cashierIndex] = endService;
+      } else {
+        cashierEndTimes.add(endService);
+      }
+    } else {
+      // Используем кассу, которая освободилась раньше всех
+      int cashierIndex = cashierEndTimes.indexOf(earliestAvailable);
+      cashierEndTimes[cashierIndex] = endService;
+    }
 
     int timeInSystem = endService.difference(request.time).inMinutes;
 
@@ -153,17 +185,18 @@ class QueueProvider extends ChangeNotifier {
     stats[2] += data.amount.toInt(); 
   }
 
+  // Исправлено: округляем все числа
   _analysisResults = {
     'basic': {
       'totalRequests': _analyzedData.length,
-      'avgServiceTime': _analyzedData.map((e) => e.serviceDuration).reduce((a, b) => a + b) / _analyzedData.length,
-      'avgAmount': _analyzedData.map((e) => e.amount).reduce((a, b) => a + b) / _analyzedData.length,
+      'avgServiceTime': (_analyzedData.map((e) => e.serviceDuration).reduce((a, b) => a + b) / _analyzedData.length).roundToDouble(),
+      'avgAmount': (_analyzedData.map((e) => e.amount).reduce((a, b) => a + b) / _analyzedData.length).roundToDouble(),
       'timeRange': '${_analyzedData.first.time.hour}:${_analyzedData.first.time.minute.toString().padLeft(2, '0')} - '
           '${_analyzedData.last.time.hour}:${_analyzedData.last.time.minute.toString().padLeft(2, '0')}',
     },
     'simulation': {
-      'avgWaitTime': totalWaitTime / _analyzedData.length,
-      'avgTimeInSystem': totalTimeInSystem / _analyzedData.length,
+      'avgWaitTime': (totalWaitTime / _analyzedData.length).roundToDouble(),
+      'avgTimeInSystem': (totalTimeInSystem / _analyzedData.length).roundToDouble(),
       'maxQueueLength': maxQueueLength,
       'immediateServiceCount': simulation.where((s) => (s['waitTime'] as int) == 0).length,
       'waitingServiceCount': simulation.where((s) => (s['waitTime'] as int) > 0).length,
@@ -192,11 +225,11 @@ class QueueProvider extends ChangeNotifier {
     Map<String, String> recs = {};
 
     if (avgWaitTime > 10) {
-      recs['Касса'] = '⚠️ Срочно откройте дополнительную кассу! Среднее время ожидания ${avgWaitTime.toStringAsFixed(1)} мин.';
+      recs['Касса'] = '⚠️ Срочно откройте дополнительную кассу! Среднее время ожидания ${avgWaitTime.round()} мин.';
     } else if (avgWaitTime > 5) {
-      recs['Касса'] = 'Рассмотрите увеличение штата. Среднее ожидание ${avgWaitTime.toStringAsFixed(1)} мин.';
+      recs['Касса'] = 'Рассмотрите увеличение штата. Среднее ожидание ${avgWaitTime.round()} мин.';
     } else {
-      recs['Касса'] = '✅ Текущее количество касс оптимально. Среднее ожидание ${avgWaitTime.toStringAsFixed(1)} мин.';
+      recs['Касса'] = '✅ Текущее количество касс оптимально. Среднее ожидание ${avgWaitTime.round()} мин.';
     }
 
     if (maxQueueLength > 5) {
